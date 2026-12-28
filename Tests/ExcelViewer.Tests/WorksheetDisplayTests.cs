@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using System.Diagnostics;
 using System.Text;
 using System.Windows.Forms;
 
@@ -6,6 +7,58 @@ namespace ExcelViewer.Tests;
 
 public class WorksheetDisplayTests
 {
+    [Fact]
+    public void Form_UsesApplicationIcon()
+    {
+        RunInSta(() =>
+        {
+            using var form = new Form1();
+            using var expected = new Icon(typeof(Form1), "Assets.ExcelViewer.ico");
+            using var actualBitmap = Assert.IsType<Icon>(form.Icon).ToBitmap();
+            using var expectedBitmap = expected.ToBitmap();
+            Assert.Equal(expectedBitmap.Size, actualBitmap.Size);
+            for (var y = 0; y < expectedBitmap.Height; y++)
+                for (var x = 0; x < expectedBitmap.Width; x++)
+                    Assert.Equal(expectedBitmap.GetPixel(x, y), actualBitmap.GetPixel(x, y));
+        });
+    }
+
+    [Fact]
+    public void StartupPath_LoadsWorkbookAfterFormIsShown()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"Excel Viewer {Guid.NewGuid()}.xlsx");
+        try
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "fixture.xlsx"), path);
+            RunInSta(() =>
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                using var form = new Form1(path)
+                {
+                    WindowState = FormWindowState.Normal,
+                    ShowInTaskbar = false,
+                    Opacity = 0
+                };
+                form.Show();
+                var grid = Assert.Single(form.Controls.OfType<DataGridView>());
+                var timeout = Stopwatch.StartNew();
+                while (grid.RowCount == 0 && timeout.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+
+                Assert.Equal($"{Path.GetFileName(path)} - Excel Viewer", form.Text);
+                Assert.True(grid.RowCount > 0);
+                Assert.Equal("한글", grid.Rows[0].Cells[0].FormattedValue);
+            });
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Theory]
     [InlineData("layout-dates.xlsx")]
     [InlineData("layout-dates.xls")]

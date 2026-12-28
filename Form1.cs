@@ -2,6 +2,7 @@ namespace ExcelViewer;
 
 public partial class Form1 : Form
 {
+    private static readonly Icon AppIcon = new(typeof(Form1), "Assets.ExcelViewer.ico");
     private readonly ToolStripMenuItem openMenuItem = new("열기(&O)...");
     private readonly ToolStripComboBox sheetSelector = new();
     private readonly ToolStripStatusLabel statusLabel = new("파일 > 열기에서 Excel 파일을 선택하세요.");
@@ -13,6 +14,7 @@ public partial class Form1 : Form
     {
         InitializeComponent();
 
+        Icon = AppIcon;
         Text = "Excel Viewer";
         MinimumSize = new Size(640, 400);
         WindowState = FormWindowState.Maximized;
@@ -58,6 +60,12 @@ public partial class Form1 : Form
         MainMenuStrip = menu;
     }
 
+    internal Form1(string? startupPath) : this()
+    {
+        if (startupPath is not null)
+            Shown += async (_, _) => await LoadFileAsync(startupPath);
+    }
+
     private async void OpenFile(object? sender, EventArgs e)
     {
         using var dialog = new OpenFileDialog
@@ -69,6 +77,11 @@ public partial class Form1 : Form
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
 
+        await LoadFileAsync(dialog.FileName);
+    }
+
+    private async Task LoadFileAsync(string path)
+    {
         openMenuItem.Enabled = false;
         sheetSelector.Enabled = false;
         statusLabel.Text = "파일을 읽는 중입니다...";
@@ -76,10 +89,10 @@ public partial class Form1 : Form
 
         try
         {
-            var loaded = await Task.Run(() => WorkbookReader.Read(dialog.FileName));
+            var loaded = await Task.Run(() => WorkbookReader.Read(path));
             if (IsDisposed) return;
 
-            ShowWorkbook(loaded, dialog.FileName);
+            ShowWorkbook(loaded, path);
         }
         catch (Exception ex)
         {
