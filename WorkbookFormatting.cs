@@ -2,7 +2,9 @@ using NPOI.HSSF.UserModel;
 using NPOI.HSSF.Util;
 using NPOI.SS.UserModel;
 using NPOI.XSSF.UserModel;
+using System.IO.Compression;
 using System.Xml;
+using System.Xml.Linq;
 using BorderStyle = NPOI.SS.UserModel.BorderStyle;
 
 namespace ExcelViewer;
@@ -19,7 +21,7 @@ internal static class WorkbookFormatting
 {
     public static WorkbookFont Read(string path, List<Worksheet> sheets)
     {
-        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = OpenFormattingStream(path);
         var workbook = WorkbookFactory.Create(stream);
         try
         {
@@ -96,6 +98,71 @@ internal static class WorkbookFormatting
         finally
         {
             workbook.Close();
+        }
+    }
+
+    private static Stream OpenFormattingStream(string path)
+    {
+        static FileStream OpenFile(string filePath) =>
+            File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        var extension = Path.GetExtension(path);
+        if (!extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase) &&
+            !extension.Equals(".xlsm", StringComparison.OrdinalIgnoreCase))
+            return OpenFile(path);
+
+        using var original = OpenFile(path);
+        if (original.ReadByte() != 'P' || original.ReadByte() != 'K')
+            return OpenFile(path);
+        original.Position = 0;
+        XDocument? styles = null;
+        using (var archive = new ZipArchive(original, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            var entry = archive.GetEntry("xl/styles.xml");
+            if (entry is not null)
+            {
+                using var input = entry.Open();
+                using var xml = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
+                var document = XDocument.Load(xml);
+                var root = document.Root;
+                if (root is not null)
+                {
+                    var ns = root.Name.Namespace;
+                    var cellXfs = root.Element(ns + "cellXfs");
+                    if (cellXfs is not null && root.Element(ns + "cellStyleXfs") is null)
+                    {
+                        // NPOI expects a base style even when the workbook omits it.
+                        cellXfs.AddBeforeSelf(new XElement(ns + "cellStyleXfs",
+                            new XAttribute("count", 1),
+                            new XElement(ns + "xf", new XAttribute("numFmtId", 0), new XAttribute("fontId", 0),
+                                new XAttribute("fillId", 0), new XAttribute("borderId", 0))));
+                        styles = document;
+                    }
+                }
+            }
+        }
+
+        if (styles is null)
+            return OpenFile(path);
+
+        var copy = new MemoryStream();
+        try
+        {
+            original.Position = 0;
+            original.CopyTo(copy);
+            using (var archive = new ZipArchive(copy, ZipArchiveMode.Update, leaveOpen: true))
+            {
+                archive.GetEntry("xl/styles.xml")!.Delete();
+                using var output = archive.CreateEntry("xl/styles.xml").Open();
+                styles.Save(output);
+            }
+            copy.Position = 0;
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
         }
     }
 

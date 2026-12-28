@@ -2,12 +2,71 @@ using System.Text;
 using ExcelDataReader.Exceptions;
 using System.Drawing;
 using System.Globalization;
+using System.IO.Compression;
+using System.Xml.Linq;
 using BorderStyle = NPOI.SS.UserModel.BorderStyle;
 
 namespace ExcelViewer.Tests;
 
 public class WorkbookReaderTests
 {
+    [Theory]
+    [InlineData(".xlsx")]
+    [InlineData(".xlsm")]
+    public void Read_MissingBaseStyles_PreservesCellFormattingAndOriginal(string extension)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"ExcelViewer-{Guid.NewGuid()}{extension}");
+        try
+        {
+            File.Copy(FixturePath("styled.xlsx"), path);
+            using (var archive = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                var entry = archive.GetEntry("xl/styles.xml")!;
+                XDocument styles;
+                using (var input = entry.Open())
+                    styles = XDocument.Load(input);
+                var root = styles.Root!;
+                var ns = root.Name.Namespace;
+                root.Element(ns + "cellStyleXfs")!.Remove();
+                root.Element(ns + "cellStyles")?.Remove();
+                foreach (var xf in root.Element(ns + "cellXfs")!.Elements(ns + "xf"))
+                    xf.Attribute("xfId")?.Remove();
+                entry.Delete();
+                using var output = archive.CreateEntry("xl/styles.xml").Open();
+                styles.Save(output);
+            }
+
+            var original = File.ReadAllBytes(path);
+            var sheet = Assert.Single(WorkbookReader.Read(path).Sheets);
+            Assert.Equal("merged", sheet.Rows[0][0]);
+            Assert.Contains(new MergedRange(0, 1, 0, 2), sheet.MergedRanges);
+            Assert.Equal(Color.FromArgb(255, 0, 0), sheet.Decorations[(0, 0)].Fill);
+            Assert.Equal(BorderStyle.Medium, sheet.Decorations[(0, 0)].Right.Style);
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Read_XlsWithXlsxExtension_StillLoads()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"ExcelViewer-{Guid.NewGuid()}.xlsx");
+        try
+        {
+            File.Copy(FixturePath("styled.xls"), path);
+            var sheet = Assert.Single(WorkbookReader.Read(path).Sheets);
+            Assert.Equal("merged", sheet.Rows[0][0]);
+            Assert.Equal(Color.FromArgb(255, 0, 0), sheet.Decorations[(0, 0)].Fill);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     static WorkbookReaderTests()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
