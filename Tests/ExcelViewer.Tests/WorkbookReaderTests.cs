@@ -1,5 +1,7 @@
 using System.Text;
 using ExcelDataReader.Exceptions;
+using System.Drawing;
+using BorderStyle = NPOI.SS.UserModel.BorderStyle;
 
 namespace ExcelViewer.Tests;
 
@@ -49,6 +51,36 @@ public class WorkbookReaderTests
         WorkbookReader.Read(path);
 
         Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("styled.xlsx")]
+    [InlineData("styled.xls")]
+    public void Read_StyledFile_PreservesColorsBordersAndMergedRange(string fileName)
+    {
+        var workbook = WorkbookReader.Read(FixturePath(fileName));
+        var sheet = Assert.Single(workbook.Sheets);
+        Assert.True(workbook.SupportsFormatting);
+        Assert.Equal("merged", sheet.Rows[0][0]);
+        Assert.Contains(new MergedRange(0, 1, 0, 2), sheet.MergedRanges);
+        Assert.True(sheet.Rows.Count >= 4);
+        Assert.True(sheet.ColumnCount >= 5);
+        var style = sheet.Decorations[(0, 0)];
+        Assert.Equal(Color.FromArgb(255, 0, 0), style.Fill);
+        Assert.Equal(Color.FromArgb(0, 0, 255), style.Text);
+        Assert.Equal(BorderStyle.Thin, style.Left.Style);
+        Assert.Equal(BorderStyle.Medium, style.Right.Style);
+        Assert.Equal(BorderStyle.Dashed, style.Top.Style);
+        Assert.Equal(BorderStyle.Thin, style.Bottom.Style);
+        Assert.Equal(Color.FromArgb(0, 255, 0), sheet.Decorations[(3, 4)].Fill);
+    }
+
+    [Fact]
+    public void Read_ThemeColor_ResolvesTint()
+    {
+        var sheet = Assert.Single(WorkbookReader.Read(FixturePath("styled.xlsx")).Sheets);
+        Assert.Equal(Color.FromArgb(149, 179, 215), sheet.Decorations[(4, 5)].Fill);
+        Assert.Equal(Color.FromArgb(0, 128, 0), sheet.Decorations[(0, 0)].Left.Color);
     }
 
     [Fact]
