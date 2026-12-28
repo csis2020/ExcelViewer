@@ -1,6 +1,7 @@
 using System.Text;
 using ExcelDataReader.Exceptions;
 using System.Drawing;
+using System.Globalization;
 using BorderStyle = NPOI.SS.UserModel.BorderStyle;
 
 namespace ExcelViewer.Tests;
@@ -81,6 +82,83 @@ public class WorkbookReaderTests
         var sheet = Assert.Single(WorkbookReader.Read(FixturePath("styled.xlsx")).Sheets);
         Assert.Equal(Color.FromArgb(149, 179, 215), sheet.Decorations[(4, 5)].Fill);
         Assert.Equal(Color.FromArgb(0, 128, 0), sheet.Decorations[(0, 0)].Left.Color);
+    }
+
+    [Theory]
+    [InlineData("layout-dates.xlsx")]
+    [InlineData("layout-dates-1904.xlsx")]
+    [InlineData("layout-dates.xls")]
+    public void Read_LayoutAndDates_PreservesSizesAndDisplayFormats(string fileName)
+    {
+        var oldCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            var sheet = Assert.Single(WorkbookReader.Read(FixturePath(fileName)).Sheets);
+            Assert.Equal(18, sheet.ColumnWidths[0], 2);
+            Assert.Equal(9, sheet.ColumnWidths[1], 2);
+            Assert.Equal(0, sheet.ColumnWidths[2]);
+            Assert.Equal(8.43, sheet.ColumnWidths[3], 2);
+            Assert.Equal(8, sheet.ColumnWidths[5], 2);
+            Assert.Equal(30, sheet.RowHeights[0], 2);
+            Assert.Equal(15, sheet.RowHeights[1], 2);
+            Assert.Equal(0, sheet.RowHeights[2]);
+            Assert.Equal(new DateTime(2026, 3, 5, 13, 47, 0), sheet.Rows[0][0]);
+            Assert.Equal("2026-03-05", sheet.DisplayValue(0, 0));
+            Assert.Equal("13:47", sheet.DisplayValue(0, 1));
+            Assert.Equal("2026-03-05 13:47", sheet.DisplayValue(0, 3));
+            Assert.IsType<TimeSpan>(sheet.Rows[3][0]);
+            Assert.Equal("26:45", sheet.DisplayValue(3, 0));
+            Assert.Equal("1:47 PM", sheet.DisplayValue(3, 1));
+            Assert.Contains(new MergedRange(0, 1, 3, 4), sheet.MergedRanges);
+            Assert.False(sheet.HasUnsupportedDateFormats);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = oldCulture;
+        }
+    }
+
+    [Fact]
+    public void WorksheetLayout_ConvertsExcelUnitsToPixels()
+    {
+        Assert.Equal(40, WorksheetLayout.RowHeight(30, 96, 3));
+        Assert.Equal(60, WorksheetLayout.RowHeight(30, 144, 3));
+        Assert.Equal(21, WorksheetLayout.RowHeight(15.375, 96, 3));
+        Assert.Equal(126, WorksheetLayout.ColumnWidth(18, 7, 5));
+        Assert.Equal(5, WorksheetLayout.ColumnWidth(0.1, 7, 5));
+    }
+
+    [Theory]
+    [InlineData("default-width.xlsx", 12.5)]
+    [InlineData("default-width.xls", 12)]
+    public void Read_ColumnWidth_UsesSheetDefaultUnlessOverridden(string fileName, double expectedDefault)
+    {
+        var sheet = Assert.Single(WorkbookReader.Read(FixturePath(fileName)).Sheets);
+        Assert.Equal(expectedDefault, sheet.ColumnWidths[0], 2);
+        Assert.Equal(8, sheet.ColumnWidths[1], 2);
+        Assert.Equal(24, sheet.RowHeights[0], 2);
+        Assert.Equal(12, sheet.RowHeights[1], 2);
+    }
+
+    [Fact]
+    public void WorksheetLayout_MergedCellsUseIndividualVisibleSizes()
+    {
+        var range = new MergedRange(0, 2, 0, 2);
+        var widths = new[] { 110, 0, 80 };
+        var heights = new[] { 40, 0, 20 };
+        var layout = WorksheetLayout.MergedCell(range, 2, 2, new Rectangle(110, 40, 80, 20),
+            column => widths[column], row => heights[row]);
+        Assert.Equal(new Rectangle(0, 0, 190, 60), layout.Bounds);
+        Assert.False(layout.Left);
+        Assert.False(layout.Top);
+        Assert.True(layout.Right);
+        Assert.True(layout.Bottom);
+
+        var hiddenStart = WorksheetLayout.MergedCell(range, 2, 2, new Rectangle(0, 0, 80, 20),
+            column => column == 2 ? 80 : 0, row => row == 2 ? 20 : 0);
+        Assert.Equal(new Rectangle(0, 0, 80, 20), hiddenStart.Bounds);
+        Assert.True(hiddenStart.Left && hiddenStart.Right && hiddenStart.Top && hiddenStart.Bottom);
     }
 
     [Fact]

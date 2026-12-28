@@ -2,6 +2,7 @@ using NPOI.HSSF.UserModel;
 using NPOI.HSSF.Util;
 using NPOI.SS.UserModel;
 using NPOI.XSSF.UserModel;
+using System.Xml;
 using BorderStyle = NPOI.SS.UserModel.BorderStyle;
 
 namespace ExcelViewer;
@@ -16,7 +17,7 @@ internal sealed record MergedRange(int FirstRow, int LastRow, int FirstColumn, i
 
 internal static class WorkbookFormatting
 {
-    public static void Read(string path, List<Worksheet> sheets)
+    public static WorkbookFont Read(string path, List<Worksheet> sheets)
     {
         using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         var workbook = WorkbookFactory.Create(stream);
@@ -26,6 +27,7 @@ internal static class WorkbookFormatting
             {
                 var sheet = workbook.GetSheetAt(sheetIndex);
                 var result = sheets[sheetIndex];
+                var defaultColumnWidth = sheet is XSSFSheet xssfSheet ? ReadDefaultColumnWidth(xssfSheet) : null;
                 var styleCache = new Dictionary<short, CellDecoration>();
                 var maxColumn = result.ColumnCount;
                 var maxRow = result.Rows.Count - 1;
@@ -61,14 +63,59 @@ internal static class WorkbookFormatting
                 }
 
                 while (result.Rows.Count <= maxRow)
+                {
                     result.Rows.Add(Array.Empty<object?>());
+                    var row = sheet.GetRow(result.RowHeights.Count);
+                    result.RowHeights.Add(row is null ? sheet.DefaultRowHeightInPoints :
+                        row.ZeroHeight ? 0 : row.HeightInPoints);
+                }
+                for (var column = 0; column < maxColumn; column++)
+                {
+                    var width = column < result.ColumnWidths.Count
+                        ? result.ColumnWidths[column]
+                        : sheet.IsColumnHidden(column) ? 0 : sheet.GetColumnWidth(column) / 256.0;
+                    if (sheet is HSSFSheet hssf && hssf.Sheet.ColumnInfos.FindColumnInfo(column) is not null)
+                        width = sheet.IsColumnHidden(column) ? 0 : sheet.GetColumnWidth(column) / 256.0;
+                    else if (sheet is HSSFSheet hssfDefaults && hssfDefaults.DefaultColumnWidth != 8)
+                        width = hssfDefaults.DefaultColumnWidth;
+                    else if (sheet is XSSFSheet xssf && defaultColumnWidth is not null &&
+                        !sheet.IsColumnHidden(column) &&
+                        xssf.GetColumnHelper().GetColumn(column, false)?.IsSetWidth() != true)
+                        width = defaultColumnWidth.Value;
+
+                    if (column < result.ColumnWidths.Count)
+                        result.ColumnWidths[column] = width;
+                    else
+                        result.ColumnWidths.Add(width);
+                }
                 sheets[sheetIndex] = result with { ColumnCount = maxColumn };
             }
+            var defaultFont = workbook.GetFontAt(0);
+            return new WorkbookFont(defaultFont.FontName, defaultFont.FontHeightInPoints);
         }
         finally
         {
             workbook.Close();
         }
+    }
+
+    private static double? ReadDefaultColumnWidth(XSSFSheet sheet)
+    {
+        using var stream = sheet.GetPackagePart().GetInputStream();
+        using var xml = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
+        while (xml.Read())
+        {
+            if (xml.NodeType != XmlNodeType.Element)
+                continue;
+            if (xml.LocalName == "sheetFormatPr")
+            {
+                var value = xml.GetAttribute("defaultColWidth");
+                return value is null ? null : XmlConvert.ToDouble(value);
+            }
+            if (xml.LocalName == "sheetData")
+                break;
+        }
+        return null;
     }
 
     private static CellDecoration CreateDecoration(IWorkbook workbook, ICellStyle style)

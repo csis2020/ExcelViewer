@@ -45,6 +45,7 @@ public partial class Form1 : Form
         grid.CellValueNeeded += GridCellValueNeeded;
         grid.CellFormatting += GridCellFormatting;
         grid.CellPainting += GridCellPainting;
+        grid.RowHeightInfoNeeded += GridRowHeightInfoNeeded;
         grid.RowPostPaint += GridRowPostPaint;
 
         var status = new StatusStrip();
@@ -78,21 +79,7 @@ public partial class Form1 : Form
             var loaded = await Task.Run(() => WorkbookReader.Read(dialog.FileName));
             if (IsDisposed) return;
 
-            workbook = loaded;
-            currentSheet = null;
-            sheetSelector.Items.Clear();
-            foreach (var sheet in workbook.Sheets)
-                sheetSelector.Items.Add(sheet.Name);
-
-            Text = $"{Path.GetFileName(dialog.FileName)} - Excel Viewer";
-            if (sheetSelector.Items.Count > 0)
-                sheetSelector.SelectedIndex = 0;
-            else
-            {
-                grid.RowCount = 0;
-                grid.Columns.Clear();
-                statusLabel.Text = "표시할 시트가 없습니다.";
-            }
+            ShowWorkbook(loaded, dialog.FileName);
         }
         catch (Exception ex)
         {
@@ -114,6 +101,25 @@ public partial class Form1 : Form
         }
     }
 
+    internal void ShowWorkbook(Workbook loaded, string path)
+    {
+        workbook = loaded;
+        currentSheet = null;
+        sheetSelector.Items.Clear();
+        foreach (var sheet in workbook.Sheets)
+            sheetSelector.Items.Add(sheet.Name);
+
+        Text = $"{Path.GetFileName(path)} - Excel Viewer";
+        if (sheetSelector.Items.Count > 0)
+            sheetSelector.SelectedIndex = 0;
+        else
+        {
+            grid.RowCount = 0;
+            grid.Columns.Clear();
+            statusLabel.Text = "표시할 시트가 없습니다.";
+        }
+    }
+
     private void ShowSelectedSheet()
     {
         if (workbook is null || sheetSelector.SelectedIndex < 0)
@@ -122,6 +128,11 @@ public partial class Form1 : Form
         currentSheet = workbook.Sheets[sheetSelector.SelectedIndex];
         grid.RowCount = 0;
         grid.Columns.Clear();
+        using var font = new Font(workbook.DefaultFont.Name, workbook.DefaultFont.SizeInPoints, GraphicsUnit.Point);
+        using var graphics = grid.CreateGraphics();
+        var maxDigitWidth = Enumerable.Range(0, 10)
+            .Max(digit => TextRenderer.MeasureText(graphics, digit.ToString(), font, Size.Empty,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width);
         var columnCount = Math.Max(currentSheet.ColumnCount, currentSheet.Rows.Count > 0 ? 1 : 0);
         for (var i = 0; i < columnCount; i++)
         {
@@ -131,10 +142,22 @@ public partial class Form1 : Form
                 HeaderText = ColumnName(i),
                 SortMode = DataGridViewColumnSortMode.NotSortable
             };
+            if (i < currentSheet.ColumnWidths.Count && currentSheet.ColumnWidths[i] > 0)
+                column.Width = WorksheetLayout.ColumnWidth(currentSheet.ColumnWidths[i], maxDigitWidth, column.MinimumWidth);
             grid.Columns.Add(column);
         }
         grid.RowCount = currentSheet.Rows.Count;
-        var warning = workbook.SupportsFormatting ? "" : " — XLSB 서식은 표시되지 않습니다.";
+        grid.CurrentCell = null;
+        for (var i = 0; i < columnCount && i < currentSheet.ColumnWidths.Count; i++)
+            if (currentSheet.ColumnWidths[i] == 0)
+                grid.Columns[i].Visible = false;
+        for (var i = 0; i < currentSheet.RowHeights.Count; i++)
+            if (currentSheet.RowHeights[i] == 0)
+                grid.Rows[i].Visible = false;
+
+        var warning = workbook.SupportsFormatting ? "" : " — XLSB 색상, 테두리 및 병합은 표시되지 않습니다.";
+        if (currentSheet.HasUnsupportedDateFormats)
+            warning += " — 일부 날짜/시간 서식은 지원되지 않습니다.";
         statusLabel.Text = $"{currentSheet.Name} — {currentSheet.Rows.Count:N0}행, {currentSheet.ColumnCount:N0}열{warning}";
     }
 
@@ -143,9 +166,15 @@ public partial class Form1 : Form
         if (currentSheet is null || e.RowIndex < 0 || e.RowIndex >= currentSheet.Rows.Count)
             return;
 
-        var row = currentSheet.Rows[e.RowIndex];
-        if (e.ColumnIndex >= 0 && e.ColumnIndex < row.Length)
-            e.Value = row[e.ColumnIndex];
+        if (e.ColumnIndex >= 0)
+            e.Value = currentSheet.DisplayValue(e.RowIndex, e.ColumnIndex);
+    }
+
+    private void GridRowHeightInfoNeeded(object? sender, DataGridViewRowHeightInfoNeededEventArgs e)
+    {
+        if (currentSheet is not null && e.RowIndex >= 0 && e.RowIndex < currentSheet.RowHeights.Count &&
+            currentSheet.RowHeights[e.RowIndex] > 0)
+            e.Height = WorksheetLayout.RowHeight(currentSheet.RowHeights[e.RowIndex], grid.DeviceDpi, e.MinimumHeight);
     }
 
     private void GridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
@@ -186,18 +215,12 @@ public partial class Form1 : Form
         else
         {
             e.Paint(e.ClipBounds, DataGridViewPaintParts.Background | DataGridViewPaintParts.SelectionBackground);
-            var x = e.CellBounds.X;
-            for (var column = range.FirstColumn; column < e.ColumnIndex; column++)
-                x -= grid.Columns[column].Width;
-            var width = 0;
-            for (var column = range.FirstColumn; column <= range.LastColumn; column++)
-                width += grid.Columns[column].Width;
-            var y = e.CellBounds.Y - (e.RowIndex - range.FirstRow) * e.CellBounds.Height;
-            var bounds = new Rectangle(x + 2, y + 1, Math.Max(0, width - 4),
-                (range.LastRow - range.FirstRow + 1) * e.CellBounds.Height - 2);
+            var layout = WorksheetLayout.MergedCell(range, e.RowIndex, e.ColumnIndex, e.CellBounds,
+                column => grid.Columns[column].Visible ? grid.Columns[column].Width : 0, RowHeight);
+            var bounds = new Rectangle(layout.Bounds.X + 2, layout.Bounds.Y + 1,
+                Math.Max(0, layout.Bounds.Width - 4), Math.Max(0, layout.Bounds.Height - 2));
 
-            var row = currentSheet.Rows[range.FirstRow];
-            var value = range.FirstColumn < row.Length ? row[range.FirstColumn] : null;
+            var value = currentSheet.DisplayValue(range.FirstRow, range.FirstColumn);
             var state = e.Graphics.Save();
             e.Graphics.SetClip(e.CellBounds, System.Drawing.Drawing2D.CombineMode.Intersect);
             TextRenderer.DrawText(e.Graphics, Convert.ToString(value), e.CellStyle?.Font ?? grid.Font, bounds,
@@ -205,10 +228,10 @@ public partial class Form1 : Form
                 TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
             e.Graphics.Restore(state);
 
-            var left = e.ColumnIndex == range.FirstColumn;
-            var top = e.RowIndex == range.FirstRow;
-            var right = e.ColumnIndex == range.LastColumn;
-            var bottom = e.RowIndex == range.LastRow;
+            var left = layout.Left;
+            var top = layout.Top;
+            var right = layout.Right;
+            var bottom = layout.Bottom;
             using var gridPen = new Pen(grid.GridColor);
             if (left) e.Graphics.DrawLine(gridPen, e.CellBounds.Left, e.CellBounds.Top, e.CellBounds.Left, e.CellBounds.Bottom - 1);
             if (top) e.Graphics.DrawLine(gridPen, e.CellBounds.Left, e.CellBounds.Top, e.CellBounds.Right - 1, e.CellBounds.Top);
@@ -221,6 +244,14 @@ public partial class Form1 : Form
             if (bottom) DrawMergedBorder(e.Graphics, decoration?.Bottom, anchor?.Bottom, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right - 1, e.CellBounds.Bottom - 1);
         }
         e.Handled = true;
+    }
+
+    private int RowHeight(int row)
+    {
+        if (currentSheet is null || row >= currentSheet.RowHeights.Count)
+            return grid.RowTemplate.Height;
+        var points = currentSheet.RowHeights[row];
+        return points == 0 ? 0 : WorksheetLayout.RowHeight(points, grid.DeviceDpi, grid.RowTemplate.MinimumHeight);
     }
 
     private static void DrawMergedBorder(Graphics graphics, CellBorder? edge, CellBorder? anchor,
